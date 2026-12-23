@@ -712,6 +712,13 @@ a { color: var(--accent); }
 .list-row__arrow { display: flex; flex: 0 0 auto; color: var(--muted-2); }
 .list-row__arrow .icon { width: 18px; height: 18px; }
 .list-row--button { cursor: pointer; }
+.category-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.category-row .list-row { flex: 1 1 auto; min-width: 0; width: auto; }
+.category-row .switch { flex: 0 0 48px; }
 
 .card-item {
   display: flex;

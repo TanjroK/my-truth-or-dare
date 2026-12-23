@@ -178,8 +178,12 @@
       if (existing) {
         if (existing.name !== stockCat.name) existing.name = stockCat.name;
         if (existing.isStock !== true) existing.isStock = true;
+        // Выключение категории — пользовательская настройка, а не защищаемое поле.
+        if (typeof existing.isDisabled !== 'boolean') existing.isDisabled = false;
       } else {
-        st.categories.push(utils.clone(stockCat));
+        const copy = utils.clone(stockCat);
+        if (typeof copy.isDisabled !== 'boolean') copy.isDisabled = false;
+        st.categories.push(copy);
       }
     });
     maps.cards.forEach(function (stockCard, id) {
@@ -206,8 +210,9 @@
    */
   function normalizeActiveSession(raw, st) {
     if (!raw || typeof raw !== 'object' || raw.status !== 'active') return null;
+    const enabledCategoryIds = new Set(st.categories.filter(function (c) { return !c.isDisabled; }).map(function (c) { return c.id; }));
     const categoryIds = (Array.isArray(raw.categoryIds) ? raw.categoryIds : []).filter(function (id) {
-      return typeof id === 'string' && st.categories.some(function (c) { return c.id === id; });
+      return typeof id === 'string' && enabledCategoryIds.has(id);
     });
     const cardIds = new Set(st.cards.map(function (c) { return c.id; }));
     const players = (Array.isArray(raw.players) ? raw.players : [])
@@ -238,9 +243,11 @@
         iteration: utils.clampInt(turn.iteration, 1, 999999, 1)
       };
     });
-    const currentCardId = typeof raw.currentCardId === 'string' && cardIds.has(raw.currentCardId)
+    const rawCurrentCardId = typeof raw.currentCardId === 'string' && cardIds.has(raw.currentCardId)
       ? raw.currentCardId
       : null;
+    const rawCurrentCard = rawCurrentCardId ? st.cards.find(function (c) { return c.id === rawCurrentCardId; }) : null;
+    const currentCardId = rawCurrentCard && enabledCategoryIds.has(rawCurrentCard.categoryId) ? rawCurrentCardId : null;
     return {
       id: typeof raw.id === 'string' && raw.id ? raw.id : utils.uid(),
       status: 'active',
@@ -287,6 +294,7 @@
     st.categories.forEach(function (cat) {
       // Стоковость определяется только по id из data.js, а не по полю из файла/хранилища.
       cat.isStock = maps.categories.has(cat.id);
+      cat.isDisabled = !!cat.isDisabled;
     });
     st.cards.forEach(function (card) {
       card.type = utils.isType(card.type) ? card.type : 'universal';
@@ -360,6 +368,40 @@
 
   /** Заменяет текущее состояние. */
   function setState(next) { state = next; return state; }
+
+  /** Включённые категории: только они участвуют в игре и экспорте. */
+  function enabledCategories() {
+    return state.categories.filter(function (c) { return !c.isDisabled; });
+  }
+
+  /** Карточки включённых категорий: единый пул для игрового движка. */
+  function enabledCards() {
+    const ids = new Set(enabledCategories().map(function (c) { return c.id; }));
+    return state.cards.filter(function (card) { return ids.has(card.categoryId); });
+  }
+
+  /**
+   * Убирает выключенные категории из активной сессии и сбрасывает
+   * текущую карточку, если её категорию выключили. Возвращает true при изменениях.
+   */
+  function syncActiveSessionWithCategories() {
+    const session = state.activeSession;
+    if (!session || session.status !== 'active') return false;
+    const enabled = new Set(enabledCategories().map(function (c) { return c.id; }));
+    const before = Array.isArray(session.categoryIds) ? session.categoryIds : [];
+    const after = before.filter(function (id) { return enabled.has(id); });
+    let changed = after.length !== before.length;
+    session.categoryIds = after;
+    if (session.currentCardId) {
+      const card = state.cards.find(function (c) { return c.id === session.currentCardId; });
+      if (!card || !enabled.has(card.categoryId)) {
+        session.currentCardId = null;
+        session.currentChosenType = null;
+        changed = true;
+      }
+    }
+    return changed;
+  }
 
   // ------------------------------------------------------------
   // IndexedDB для медиа
@@ -651,11 +693,11 @@
     const rules = (session && session.rules) || {};
     const globalLast = engine.lastTurn(session);
     if (rules.global && globalLast && globalLast.chosenType === 'truth') {
-      return 'По правилу: две правды подряд запрещены.';
+      return 'По правилу: нельзя выбирать «Правду» два хода подряд.';
     }
     const playerLast = engine.lastTurnForPlayer(session, playerId);
     if (rules.player && playerLast && playerLast.chosenType === 'truth') {
-      return 'По правилу: этот игрок не может выбрать правду два хода подряд.';
+      return 'По правилу: игрок не может выбирать «Правду» два своих хода подряд.';
     }
     return '';
   };
@@ -907,7 +949,11 @@
   async function exportData() {
     let missing = 0;
     const cards = [];
+    // Выключенные категории и их карточки не попадают в экспорт.
+    const exportCategories = state.categories.filter(function (c) { return !c.isDisabled; });
+    const exportCategoryIds = new Set(exportCategories.map(function (c) { return c.id; }));
     for (const card of state.cards) {
+      if (!exportCategoryIds.has(card.categoryId)) continue;
       const media = [];
       for (const m of (card.media || [])) {
         if (m.source === 'link') {
@@ -970,7 +1016,7 @@
         },
         default_allow_universal: !!state.settings.defaultAllowUniversal
       },
-      categories: state.categories.map(function (c) {
+      categories: exportCategories.map(function (c) {
         return { id: c.id, name: c.name, is_stock: !!c.isStock };
       }),
       cards: cards,
@@ -1027,7 +1073,8 @@
     const name = String(raw.name || '').trim().slice(0, NAME_MAX);
     if (!name) return null;
     // is_stock из файла игнорируется: стоковость задаётся только data.js.
-    return { id: id, name: name, isStock: false };
+    // Выключение категории — локальная настройка и при импорте не задаётся.
+    return { id: id, name: name, isStock: false, isDisabled: false };
   }
 
   /** Нормализует импортируемую карточку без медиа. */
@@ -1531,13 +1578,13 @@
     const activeSession = active ? state.activeSession : null;
     const player = activeSession && activeSession.players[activeSession.currentIdx];
     const playSub = active
-      ? 'Продолжить: ' + (player ? player.name : 'игра') + ' · итерация ' + activeSession.iteration
-      : 'Новая игра: категории, компания, правила';
+      ? 'Продолжить: ' + (player ? player.name : 'игра') + ' · круг ' + activeSession.iteration
+      : 'Новая игра: категории, игроки, правила';
     $('screen-home').innerHTML =
       '<header class="home-hero">' +
-        '<div class="home-hero__kicker">' + brandMarkHTML() + '<span>Настольная игра · офлайн</span></div>' +
+        '<div class="home-hero__kicker">' + brandMarkHTML() + '<span>Игра для компании</span></div>' +
         '<h1 class="home-hero__title">My Truth<br><span>or Dare</span></h1>' +
-        '<p class="home-hero__lead">Правда или действие — только на этом устройстве, без сети и регистрации.</p>' +
+        '<p class="home-hero__lead">Правда или действие: свои категории, карточки и медиа.</p>' +
         '<div class="home-hero__meta"><span>Правда</span><span>Действие</span><span>Свои карточки</span></div>' +
       '</header>' +
       '<nav class="menu-grid" aria-label="Главное меню">' +
@@ -1570,7 +1617,7 @@
           '<span class="menu-tile__arrow">' + icon('chevron') + '</span>' +
         '</button>' +
       '</nav>' +
-      '<div class="home-footer"><span>My Truth or Dare</span><span>выпуск ' + APP_VERSION + '</span></div>';
+      '<div class="home-footer"><span>My Truth or Dare</span><span>версия ' + APP_VERSION + '</span></div>';
   }
 
   /** Инициализирует настройку новой игры. */
@@ -1578,7 +1625,6 @@
     setup = {
       categoryIds: [],
       companyId: null,
-      companyName: '',
       players: [
         { id: utils.uid(), name: '' },
         { id: utils.uid(), name: '' }
@@ -1597,8 +1643,9 @@
   /** Количество доступных карточек в категориях с учётом универсальных. */
   function availableCardCount(categoryIds, allowUniversal) {
     const ids = new Set(categoryIds || []);
+    const enabled = new Set(enabledCategories().map(function (c) { return c.id; }));
     return state.cards.filter(function (card) {
-      if (!ids.has(card.categoryId) || card.isArchived) return false;
+      if (!ids.has(card.categoryId) || !enabled.has(card.categoryId) || card.isArchived) return false;
       if (card.type === 'truth' || card.type === 'action') return true;
       return card.type === 'universal' && !!allowUniversal;
     }).length;
@@ -1607,8 +1654,11 @@
   /** Шаг 1: выбор категорий. */
   function renderSetup1() {
     if (!setup) { startSetup(); return; }
+    const cats = enabledCategories();
+    const enabledIds = new Set(cats.map(function (c) { return c.id; }));
+    setup.categoryIds = setup.categoryIds.filter(function (id) { return enabledIds.has(id); });
     const selected = new Set(setup.categoryIds);
-    const rows = state.categories.map(function (cat) {
+    const rows = cats.map(function (cat) {
       const total = state.cards.filter(function (c) { return c.categoryId === cat.id; }).length;
       const active = state.cards.filter(function (c) { return c.categoryId === cat.id && !c.isArchived; }).length;
       const isOn = selected.has(cat.id);
@@ -1618,14 +1668,17 @@
         '<span class="select-card__meta">' + active + ' доступно · ' + total + ' всего' + (cat.isStock ? ' · стоковая' : '') + '</span></span>' +
         '</button>';
     }).join('');
+    const emptyText = state.categories.length
+      ? 'Все категории выключены. Включите нужные в разделе «Категории».'
+      : 'Категорий пока нет. Создайте их в разделе «Категории».';
 
     $('screen-setup1').innerHTML =
       topbarHTML({ title: 'Новая игра', sub: 'Шаг 1 из 2 · категории', back: { action: 'nav-home' } }) +
       '<div class="stepper"><span class="stepper__dot stepper__dot--on"></span><span class="stepper__dot"></span></div>' +
       '<div class="stack">' +
         '<div class="section-title"><span>Выберите категории</span><span id="setup1-counter">' + setup.categoryIds.length + ' выбрано</span></div>' +
-        (rows ? '<div class="select-list">' + rows + '</div>' : '<div class="empty"><span class="empty__icon">' + icon('decks') + '</span>Категорий пока нет. Добавьте их в разделе «Категории».</div>') +
-        '<p class="form-hint">Можно выбрать несколько категорий — их карточки объединяются в один пул. Веса категорий не используются.</p>' +
+        (rows ? '<div class="select-list">' + rows + '</div>' : '<div class="empty"><span class="empty__icon">' + icon('decks') + '</span>' + emptyText + '</div>') +
+        '<p class="form-hint">Карточки выбранных категорий попадут в общую колоду.</p>' +
         '<button type="button" class="btn btn--primary btn--block" id="setup1-next" data-action="setup-next"' + (setup.categoryIds.length ? '' : ' disabled') + '>Далее</button>' +
       '</div>';
   }
@@ -1637,8 +1690,6 @@
       const index = Number(input.dataset.index);
       if (setup.players[index]) setup.players[index].name = input.value;
     });
-    const companyName = $('company-name');
-    if (companyName) setup.companyName = companyName.value;
     Array.prototype.forEach.call(document.querySelectorAll('[data-point]'), function (input) {
       const value = utils.clampInt(input.value, 0, 999999, 0);
       setup.points[input.dataset.point] = value;
@@ -1666,7 +1717,7 @@
     btn.disabled = !check.ok;
     if (check.ok) {
       const count = availableCardCount(setup.categoryIds, setup.allowUniversal);
-      hint.textContent = 'Готово: ' + setup.players.length + ' ' + utils.plural(setup.players.length, 'игрок', 'игрока', 'игроков') + ' · ' + count + ' ' + utils.plural(count, 'карточка', 'карточки', 'карточек') + ' в пуле';
+      hint.textContent = 'Готово: ' + setup.players.length + ' ' + utils.plural(setup.players.length, 'игрок', 'игрока', 'игроков') + ' · ' + count + ' ' + utils.plural(count, 'карточка', 'карточки', 'карточек') + ' в колоде';
       hint.className = 'form-hint';
     } else {
       hint.textContent = check.reason;
@@ -1713,30 +1764,28 @@
       '<div class="stack stack--lg">' +
         '<div class="card stack">' +
           '<div class="field"><label for="setup-company">Компания</label><select class="select" id="setup-company" data-role="setup-company">' + companyOptions + '</select></div>' +
-          (!setup.companyId ? '<div class="field"><label for="company-name">Название новой компании</label><input class="input" id="company-name" value="' + utils.esc(setup.companyName) + '" placeholder="Например, Пятничная компания" maxlength="60"></div>' : '') +
           '<div class="section-title"><span>Игроки (' + setup.players.length + ' из 12)</span><button type="button" class="btn btn--sm btn--ghost" data-action="player-add"' + (setup.players.length >= 12 ? ' disabled' : '') + '>+ Добавить</button></div>' +
           '<div class="player-list">' + players + '</div>' +
-          '<p class="form-hint">Порядок хода задаётся стрелками вверх и вниз. Изменения имён в этой игре не меняют сохранённую компанию.</p>' +
+          '<p class="form-hint">Состав и порядок хода действуют только в этой игре и не меняют сохранённые компании.</p>' +
         '</div>' +
         '<div class="stack">' +
           '<div class="section-title"><span>Сложность игры</span></div>' +
           '<div class="diff-grid">' + diffButtons + '</div>' +
-          '<div class="diff-legend">Веса под кнопками: лёгкая / средняя / сложная / невозможная.</div>' +
+          '<div class="diff-legend">Числа под кнопками — вероятность каждой сложности в процентах.</div>' +
         '</div>' +
         '<div class="stack">' +
           '<div class="section-title"><span>Правила</span></div>' +
-          '<label class="switch-row"><span class="switch-row__text"><span class="switch-row__title">Игрок не может выбрать Правду два своих хода подряд</span></span>' +
+          '<label class="switch-row"><span class="switch-row__text"><span class="switch-row__title">Игрок не может выбирать «Правду» два своих хода подряд</span></span>' +
             '<span class="switch"><input type="checkbox" data-role="setup-rule" data-rule="player"' + (setup.rules.player ? ' checked' : '') + '><span class="switch__track"></span></span></label>' +
-          '<label class="switch-row"><span class="switch-row__text"><span class="switch-row__title">В игре не может быть двух Правд подряд</span></span>' +
+          '<label class="switch-row"><span class="switch-row__text"><span class="switch-row__title">В игре нельзя выбирать «Правду» два хода подряд</span></span>' +
             '<span class="switch"><input type="checkbox" data-role="setup-rule" data-rule="global"' + (setup.rules.global ? ' checked' : '') + '><span class="switch__track"></span></span></label>' +
           '<label class="switch-row"><span class="switch-row__text"><span class="switch-row__title">Разрешать универсальные карточки</span>' +
-            '<span class="switch-row__sub">Универсальная карточка может выпасть при любом выборе</span></span>' +
+            '<span class="switch-row__sub">Могут выпасть при выборе «Правды» или «Действия»</span></span>' +
             '<span class="switch"><input type="checkbox" data-role="setup-universal"' + (setup.allowUniversal ? ' checked' : '') + '><span class="switch__track"></span></span></label>' +
         '</div>' +
         '<div class="stack">' +
           '<div class="section-title"><span>Очки за сложность</span></div>' +
           '<div class="form-grid form-grid--4">' + points + '</div>' +
-          '<p class="form-hint">Неотрицательные целые числа. Очки начисляются по фактической сложности выпавшей карточки.</p>' +
         '</div>' +
         '<div class="stack stack--sm">' +
           '<button type="button" class="btn btn--primary btn--block" id="setup-start" data-action="start-game">Старт</button>' +
@@ -1761,8 +1810,11 @@
     const players = setup.players.map(function (p) {
       return { id: p.id || utils.uid(), name: String(p.name).trim() };
     });
+    const categoryIds = setup.categoryIds.filter(function (id) {
+      return state.categories.some(function (c) { return c.id === id && !c.isDisabled; });
+    });
     state.activeSession = engine.createSession({
-      categoryIds: setup.categoryIds,
+      categoryIds: categoryIds,
       difficulty: setup.difficulty,
       allowUniversal: setup.allowUniversal,
       rules: setup.rules,
@@ -1781,6 +1833,7 @@
   function renderGame() {
     const session = state.activeSession;
     if (!session || session.status !== 'active') { go('home'); return; }
+    if (syncActiveSessionWithCategories()) saveState();
     if (session.currentCardId) {
       const card = state.cards.find(function (c) { return c.id === session.currentCardId; });
       if (!card) {
@@ -1802,14 +1855,13 @@
       renderChoiceState(session);
       return;
     }
-    const truth = engine.canChooseType(state.cards, session, player.id, 'truth');
-    const action = engine.canChooseType(state.cards, session, player.id, 'action');
-    const truthHint = truth.allowed ? 'Случайная карточка с учётом весов' : truth.reason;
-    const actionHint = action.allowed ? 'Случайная карточка с учётом весов' : action.reason;
+    const pool = enabledCards();
+    const truth = engine.canChooseType(pool, session, player.id, 'truth');
+    const action = engine.canChooseType(pool, session, player.id, 'action');
 
     $('screen-game').innerHTML =
       '<div class="game-top">' +
-        '<div class="game-iteration">Итерация ' + session.iteration + '</div>' +
+        '<div class="game-iteration">Круг ' + session.iteration + '</div>' +
         '<div class="grow"></div>' +
         '<button type="button" class="btn btn--sm btn--ghost" data-action="finish-game">Закончить</button>' +
       '</div>' +
@@ -1819,28 +1871,25 @@
         '<div class="choice-block">' +
           '<button type="button" class="btn btn--game btn--truth" data-action="choose-truth"' + (truth.allowed ? '' : ' disabled') + '>' +
             '<span class="btn__icon">' + icon('chat') + '</span><span class="btn__label">Правда</span>' +
-            '<span class="btn__hint">' + utils.esc(truthHint) + '</span>' +
           '</button>' +
-          '<div class="choice-block__hint' + (truth.allowed ? '' : ' choice-block__hint--warn') + '">' + utils.esc(truth.allowed ? '' : truth.reason) + '</div>' +
+          (truth.allowed ? '' : '<div class="choice-block__hint choice-block__hint--warn">' + utils.esc(truth.reason) + '</div>') +
         '</div>' +
         '<div class="choice-block">' +
           '<button type="button" class="btn btn--game btn--action" data-action="choose-action"' + (action.allowed ? '' : ' disabled') + '>' +
             '<span class="btn__icon">' + icon('flame') + '</span><span class="btn__label">Действие</span>' +
-            '<span class="btn__hint">' + utils.esc(actionHint) + '</span>' +
           '</button>' +
-          '<div class="choice-block__hint' + (action.allowed ? '' : ' choice-block__hint--warn') + '">' + utils.esc(action.allowed ? '' : action.reason) + '</div>' +
+          (action.allowed ? '' : '<div class="choice-block__hint choice-block__hint--warn">' + utils.esc(action.reason) + '</div>') +
         '</div>' +
-      '</div>' +
-      '<p class="muted small center" style="margin-top:18px">' + (session.allowUniversal ? 'Универсальные карточки включены.' : 'Универсальные карточки выключены.') + ' Правила: ' + (session.rules.player || session.rules.global ? 'две правды подряд ограничены.' : 'без ограничений на правду.') + '</p>';
+      '</div>';
 
     queueDeadlockCheck(session);
   }
 
-  /** Показывает диалог завершения итерации, если ходов не осталось. */
+  /** Показывает диалог завершения круга, если ходов не осталось. */
   function queueDeadlockCheck(session) {
     if (iterationDialogOpen) return;
     const player = session.players[session.currentIdx];
-    if (!player || !engine.isDeadlocked(state.cards, session, player.id)) return;
+    if (!player || !engine.isDeadlocked(enabledCards(), session, player.id)) return;
     iterationDialogOpen = true;
     setTimeout(function () {
       if (!state.activeSession || state.activeSession.id !== session.id || currentScreen !== 'game' || document.querySelector('.modal-backdrop')) {
@@ -1851,25 +1900,25 @@
     }, 180);
   }
 
-  /** Диалог «Итерация пройдена». */
+  /** Диалог «Колода закончилась». */
   async function openIterationDialog() {
     const session = state.activeSession;
     if (!session) { iterationDialogOpen = false; return; }
     const choice = await showModal({
-      title: 'Итерация пройдена',
+      title: 'Колода закончилась',
       dismissible: false,
-      body: '<p>В текущей колоде не осталось доступных карточек для Правды и Действия (с учётом фолбэка по другим категориям).</p>' +
-        '<p>Можно перемешать колоду и продолжить или закончить игру и посмотреть результаты.</p>',
+      body: '<p>В колоде не осталось доступных карточек для «Правды» и «Действия».</p>' +
+        '<p>Перемешайте колоду, чтобы начать новый круг, или завершите игру.</p>',
       actions: [
         { label: 'Закончить игру', value: 'end', className: 'btn--ghost' },
-        { label: 'Повторить колоду', value: 'repeat', className: 'btn--primary' }
+        { label: 'Перемешать и продолжить', value: 'repeat', className: 'btn--primary' }
       ]
     });
     iterationDialogOpen = false;
     if (choice === 'repeat') {
       engine.restartDeck(session);
       saveState();
-      toast('Колода перемешана. Итерация ' + session.iteration, 'success');
+      toast('Колода перемешана. Круг ' + session.iteration, 'success');
       renderGame();
     } else if (choice === 'end') {
       finishSession();
@@ -1894,7 +1943,7 @@
 
     $('screen-game').innerHTML =
       '<div class="game-top">' +
-        '<div class="game-iteration">Итерация ' + session.iteration + '</div>' +
+        '<div class="game-iteration">Круг ' + session.iteration + '</div>' +
         '<div class="grow"></div>' +
         '<button type="button" class="btn btn--sm btn--ghost" data-action="finish-game">Закончить</button>' +
       '</div>' +
@@ -1914,7 +1963,6 @@
           '<button type="button" class="btn btn--success btn--resolve" data-action="resolve-done">Выполнил (' + donePoints + ')</button>' +
           '<button type="button" class="btn btn--danger btn--resolve" data-action="resolve-fail">Не выполнил (' + failPoints + ')</button>' +
         '</div>' +
-        '<div class="game-card__points">Очки начисляются по фактической сложности: ' + donePoints + ' / ' + failPoints + '</div>' +
       '</div>';
 
     hydrateMediaThumbs($('screen-game'));
@@ -1964,22 +2012,23 @@
     if (!session || session.currentCardId) return;
     const player = session.players[session.currentIdx];
     if (!player) return;
-    const check = engine.canChooseType(state.cards, session, player.id, type);
+    const pool = enabledCards();
+    const check = engine.canChooseType(pool, session, player.id, type);
     if (!check.allowed) {
       toast(check.reason, 'warning');
       renderGame();
       return;
     }
-    const result = engine.drawCard(state.cards, session, type);
+    const result = engine.drawCard(pool, session, type);
     if (!result) {
-      toast('Нет доступных карточек. Попробуйте повторить колоду.', 'warning');
+      toast('Не удалось выбрать карточку. Попробуйте ещё раз.', 'warning');
       renderGame();
       return;
     }
     session.currentCardId = result.card.id;
     session.currentChosenType = type;
     saveState();
-    if (result.fallback) toast('В выбранных категориях пусто — выпала карточка из другой категории.', 'info', 3800);
+    if (result.fallback) toast('В выбранных категориях не осталось подходящих карточек — выпала карточка из другой категории.', 'info', 3800);
     renderGame();
   }
 
@@ -1987,7 +2036,7 @@
   function resolveCard(completed) {
     const session = state.activeSession;
     if (!session || !session.currentCardId) return;
-    const result = engine.resolveCurrentCard(session, state.cards, completed);
+    const result = engine.resolveCurrentCard(session, enabledCards(), completed);
     if (!result) {
       session.currentCardId = null;
       session.currentChosenType = null;
@@ -2034,7 +2083,7 @@
     if (!session) {
       $('screen-results').innerHTML =
         topbarHTML({ title: 'Результаты', back: { action: 'nav-home' } }) +
-        '<div class="empty"><span class="empty__icon">' + icon('flag') + '</span>Завершённых игр нет. История не сохраняется.</div>' +
+        '<div class="empty"><span class="empty__icon">' + icon('flag') + '</span>Завершённых игр нет.</div>' +
         '<div style="margin-top:14px"><button type="button" class="btn btn--primary btn--block" data-action="results-home">На главную</button></div>';
       return;
     }
@@ -2068,7 +2117,7 @@
 
     $('screen-results').innerHTML =
       '<div class="result-hero"><div class="result-hero__kicker">' + icon('flag') + '<span>Финиш · итоги партии</span></div><h1>Игра завершена</h1>' +
-        '<p>Итераций: ' + session.iteration + ' · ходов: ' + (session.turns || []).length + '</p></div>' +
+        '<p>Кругов: ' + session.iteration + ' · ходов: ' + (session.turns || []).length + '</p></div>' +
       '<div class="stack stack--lg">' +
         '<div class="stack"><div class="section-title"><span>Игроки</span></div>' +
           '<div class="table-wrap"><table><thead><tr><th>Игрок</th><th class="num">Очки</th><th class="num">Выполнено</th><th class="num">Не выполнено</th></tr></thead><tbody>' + rows + '</tbody></table></div>' +
@@ -2080,7 +2129,7 @@
           '<button type="button" class="btn btn--primary btn--block" data-action="results-again">Играть снова</button>' +
           '<button type="button" class="btn btn--ghost btn--block" data-action="results-home">На главную</button>' +
         '</div>' +
-        '<p class="form-hint center">Победитель не определяется. История завершённых игр не сохраняется.</p>' +
+        '<p class="form-hint center">История завершённых игр не сохраняется.</p>' +
       '</div>';
   }
 
@@ -2090,14 +2139,13 @@
     if (!session) { go('home'); return; }
     // Категории могли быть удалены после завершения игры — оставляем только живые.
     const categoryIds = (session.categoryIds || []).filter(function (id) {
-      return state.categories.some(function (c) { return c.id === id; });
+      return state.categories.some(function (c) { return c.id === id && !c.isDisabled; });
     });
     if (!availableCardCount(categoryIds, session.allowUniversal)) {
       toast('В выбранных категориях больше нет доступных карточек. Настройте новую игру.', 'warning', 4200);
       setup = {
         categoryIds: categoryIds,
         companyId: null,
-        companyName: '',
         players: session.players.map(function (p) { return { id: p.id, name: p.name }; }),
         difficulty: session.difficulty,
         rules: { player: !!session.rules.player, global: !!session.rules.global },
@@ -2128,11 +2176,21 @@
     const rows = state.categories.map(function (cat) {
       const total = state.cards.filter(function (c) { return c.categoryId === cat.id; }).length;
       const active = state.cards.filter(function (c) { return c.categoryId === cat.id && !c.isArchived; }).length;
-      return '<button type="button" class="list-row list-row--button" data-action="open-category" data-id="' + utils.esc(cat.id) + '">' +
-        '<span class="list-row__icon">' + (cat.isStock ? icon('archive') : icon('folder')) + '</span>' +
-        '<span class="list-row__body"><span class="list-row__title">' + utils.esc(cat.name) + '</span>' +
-        '<span class="list-row__meta">' + active + ' доступно · ' + total + ' всего' + (cat.isStock ? ' · стоковая' : '') + '</span></span>' +
-        '<span class="list-row__arrow">' + icon('chevron') + '</span></button>';
+      const toggleTitle = cat.isDisabled
+        ? 'Категория выключена. Включите, чтобы вернуть её карточки в игру.'
+        : 'Выключить категорию: её карточки не будут участвовать в игре и не попадут в экспорт.';
+      return '<div class="category-row">' +
+        '<button type="button" class="list-row list-row--button" data-action="open-category" data-id="' + utils.esc(cat.id) + '">' +
+          '<span class="list-row__icon">' + (cat.isStock ? icon('archive') : icon('folder')) + '</span>' +
+          '<span class="list-row__body"><span class="list-row__title">' + utils.esc(cat.name) + '</span>' +
+          '<span class="list-row__meta">' + active + ' доступно · ' + total + ' всего' + (cat.isStock ? ' · стоковая' : '') + (cat.isDisabled ? ' · выключена' : '') + '</span></span>' +
+          '<span class="list-row__arrow">' + icon('chevron') + '</span>' +
+        '</button>' +
+        '<label class="switch" title="' + utils.esc(toggleTitle) + '">' +
+          '<input type="checkbox" data-role="category-enabled" data-id="' + utils.esc(cat.id) + '" aria-label="Участвует в игре"' + (cat.isDisabled ? '' : ' checked') + '>' +
+          '<span class="switch__track"></span>' +
+        '</label>' +
+      '</div>';
     }).join('');
 
     $('screen-categories').innerHTML =
@@ -2140,7 +2198,7 @@
       '<div class="stack">' +
         (rows ? '<div class="list">' + rows + '</div>' : '<div class="empty"><span class="empty__icon">' + icon('decks') + '</span>Категорий пока нет.</div>') +
         '<button type="button" class="btn btn--primary btn--block" data-action="category-create">+ Создать категорию</button>' +
-        '<p class="form-hint">Стоковые категории нельзя переименовать или удалить. Свои категории можно редактировать и удалять с переносом карточек.</p>' +
+        '<p class="form-hint">Стоковые категории нельзя переименовать или удалить. Свои категории можно редактировать и удалять с переносом карточек. Переключатель справа выключает категорию: её карточки не выпадают в игре и не попадают в экспорт.</p>' +
       '</div>';
   }
 
@@ -2193,6 +2251,11 @@
         ]
       }) +
       '<div class="stack">' +
+        '<label class="switch-row"><span class="switch-row__text"><span class="switch-row__title">Участвует в игре</span>' +
+        '<span class="switch-row__sub">' + (category.isDisabled
+          ? 'Категория выключена: её карточки не выпадают и не попадают в экспорт'
+          : 'Карточки категории участвуют в игре и попадают в экспорт') + '</span></span>' +
+        '<span class="switch"><input type="checkbox" data-role="category-enabled" data-id="' + utils.esc(category.id) + '" aria-label="Участвует в игре"' + (category.isDisabled ? '' : ' checked') + '><span class="switch__track"></span></span></label>' +
         '<button type="button" class="btn btn--primary btn--block" data-action="card-create">+ Добавить карточку</button>' +
         (rows ? '<div class="list">' + rows + '</div>' : '<div class="empty"><span class="empty__icon">' + icon('card') + '</span>В этой категории пока нет карточек.</div>') +
         (category.isStock ? '<p class="form-hint">Стоковые карточки можно скрыть — они останутся в списке с бейджем «скрыта», но не будут участвовать в игре.</p>' : '') +
@@ -2480,7 +2543,7 @@
             '<button type="button" class="btn btn--sm btn--ghost" data-action="editor-add-link">' + icon('link') + 'Добавить ссылку</button>' +
           '</div>' +
           '<div id="editor-media"></div>' +
-          '<p class="form-hint">Локальные файлы копируются в IndexedDB. Оригиналы не удаляются. Видео воспроизводится по кнопке, без автоплея.</p>' +
+          '<p class="form-hint">Локальные файлы хранятся на устройстве. Оригиналы не удаляются. Видео воспроизводится по кнопке, без автоплея.</p>' +
         '</div>' +
         '<div class="form-error" id="editor-error"></div>' +
         '<div class="stack stack--sm">' +
@@ -3088,16 +3151,16 @@
         '<div class="stack">' +
           '<div class="section-title"><span>Очки по умолчанию</span></div>' +
           '<div class="form-grid form-grid--4">' + pointFields + '</div>' +
-          '<p class="form-hint">Используются при создании новой игры. Неотрицательные целые числа.</p>' +
+          '<p class="form-hint">Используются при создании новой игры.</p>' +
         '</div>' +
         '<div class="stack">' +
           '<div class="section-title"><span>Правила по умолчанию</span></div>' +
-          '<label class="switch-row"><span class="switch-row__text"><span class="switch-row__title">Игрок не может выбрать Правду два своих хода подряд</span></span>' +
+          '<label class="switch-row"><span class="switch-row__text"><span class="switch-row__title">Игрок не может выбирать «Правду» два своих хода подряд</span></span>' +
             '<span class="switch"><input type="checkbox" id="setting-rule-player"' + (state.settings.defaultRules.player ? ' checked' : '') + '><span class="switch__track"></span></span></label>' +
-          '<label class="switch-row"><span class="switch-row__text"><span class="switch-row__title">В игре не может быть двух Правд подряд</span></span>' +
+          '<label class="switch-row"><span class="switch-row__text"><span class="switch-row__title">В игре нельзя выбирать «Правду» два хода подряд</span></span>' +
             '<span class="switch"><input type="checkbox" id="setting-rule-global"' + (state.settings.defaultRules.global ? ' checked' : '') + '><span class="switch__track"></span></span></label>' +
           '<label class="switch-row"><span class="switch-row__text"><span class="switch-row__title">Разрешать универсальные карточки</span>' +
-            '<span class="switch-row__sub">Значение по умолчанию для новой игры</span></span>' +
+            '<span class="switch-row__sub">Могут выпасть при выборе «Правды» или «Действия»</span></span>' +
             '<span class="switch"><input type="checkbox" id="setting-allow-universal"' + (state.settings.defaultAllowUniversal ? ' checked' : '') + '><span class="switch__track"></span></span></label>' +
         '</div>' +
         '<div class="stack stack--sm">' +
@@ -3119,12 +3182,12 @@
             '<button type="button" class="btn btn--ghost grow" data-action="import-data">' + icon('upload') + 'Импорт JSON</button>' +
           '</div>' +
           '<input type="file" id="import-file" accept=".json,application/json" hidden>' +
-          '<p class="form-hint">Экспорт не включает активную игру. Локальные медиа сохраняются в base64. При импорте можно объединить данные или заменить совпадающие id.</p>' +
+          '<p class="form-hint">Экспорт не включает активную игру и выключенные категории. Локальные медиа сохраняются в base64. При импорте можно объединить данные или заменить совпадающие id.</p>' +
         '</div>' +
         '<div class="stack">' +
           '<div class="section-title"><span>Опасная зона</span></div>' +
           '<button type="button" class="btn btn--danger btn--block" data-action="reset-all">Сбросить все данные</button>' +
-          '<p class="form-hint">Будут удалены localStorage, IndexedDB, все карточки, компании, настройки и активная игра.</p>' +
+          '<p class="form-hint">Будут удалены все категории, карточки, компании, настройки, медиафайлы и активная игра. Это действие необратимо.</p>' +
         '</div>' +
         '<div class="version-line">My Truth or Dare · версия ' + APP_VERSION + ' · schema_version ' + SCHEMA_VERSION + '</div>' +
       '</div>';
@@ -3258,8 +3321,8 @@
     const choice = await showModal({
       title: 'Есть незавершённая игра',
       dismissible: true,
-      body: '<p>Ход игрока <b>' + utils.esc(player ? player.name : '—') + '</b>, итерация ' + session.iteration + '. Игроков: ' + session.players.length + '.</p>' +
-        '<p>Продолжить игру, начать новую (текущая будет завершена) или вернуться на главную? Сессия сохранится, если выбрать «Отмена».</p>',
+      body: '<p>Ход игрока <b>' + utils.esc(player ? player.name : '—') + '</b>, круг ' + session.iteration + '. Игроков: ' + session.players.length + '.</p>' +
+        '<p>«Начать новую» завершит текущую игру.</p>',
       actions: [
         { label: 'Отмена', value: 'cancel', className: 'btn--ghost' },
         { label: 'Начать новую', value: 'new', className: 'btn--danger' },
@@ -3501,12 +3564,10 @@
           const company = state.companies.find(function (c) { return c.id === id; });
           if (company) {
             setup.companyId = company.id;
-            setup.companyName = company.name;
             setup.players = company.players.map(function (p) { return { id: p.id, name: p.name }; });
           }
         } else {
           setup.companyId = null;
-          setup.companyName = '';
           setup.players = [{ id: utils.uid(), name: '' }, { id: utils.uid(), name: '' }];
         }
         renderSetup2();
@@ -3535,6 +3596,21 @@
       if (target.id === 'card-category' && editor) {
         editor.categoryId = target.value;
       }
+      if (target.matches('[data-role="category-enabled"]')) {
+        const category = state.categories.find(function (c) { return c.id === target.dataset.id; });
+        if (!category) return;
+        category.isDisabled = !target.checked;
+        syncActiveSessionWithCategories();
+        saveState();
+        if (currentScreen === 'category') renderCategory();
+        else if (currentScreen === 'categories') renderCategories();
+        if (category.isDisabled) {
+          toast('Категория «' + category.name + '» выключена. Её карточки не участвуют в игре и не попадут в экспорт.', 'info', 4200);
+        } else {
+          toast('Категория «' + category.name + '» включена.', 'success');
+        }
+        return;
+      }
     });
 
     document.addEventListener('input', function (event) {
@@ -3544,10 +3620,6 @@
         const index = Number(target.dataset.index);
         if (setup.players[index]) setup.players[index].name = target.value;
         updateStartState();
-        return;
-      }
-      if (target.id === 'company-name') {
-        if (setup) setup.companyName = target.value;
         return;
       }
       if (target.matches('[data-point]')) {
