@@ -659,6 +659,24 @@
     document.querySelector('.modal-backdrop [data-modal-action="0"]').click();
     assertEqual(await underPromise, 'ok', 'Модалка под просмотрщиком должна закрываться своей кнопкой.');
     assertEqual(document.body.classList.contains('scroll-lock'), false, 'После закрытия всех окон прокрутка разблокируется.');
+
+    // Регрессия: оверлеи внутри миниатюры списка медиа редактора (.media-row__thumb)
+    // должны позиционироваться относительно самой миниатюры, а не всего окна,
+    // иначе кнопка предпросмотра перехватывает клики по остальным кнопкам формы.
+    const probe = document.createElement('div');
+    probe.style.cssText = 'width:48px;height:48px;overflow:hidden;margin-left:-9999px';
+    probe.innerHTML = '<div class="media-row"><button type="button" class="media-row__thumb"><span class="media-thumb__loading">…</span><span class="media-thumb__play"></span></button></div>';
+    document.body.appendChild(probe);
+    try {
+      const probeThumb = probe.querySelector('.media-row__thumb');
+      const thumbRect = probeThumb.getBoundingClientRect();
+      Array.prototype.forEach.call(probe.querySelectorAll('.media-thumb__loading, .media-thumb__play'), function (overlay) {
+        const r = overlay.getBoundingClientRect();
+        assert(r.width <= thumbRect.width + 1 && r.height <= thumbRect.height + 1, 'Оверлей миниатюры медиа не должен выходить за размер миниатюры.');
+      });
+    } finally {
+      probe.remove();
+    }
   });
 
   // ---------- Запуск и панель ----------

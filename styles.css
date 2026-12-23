@@ -927,6 +927,7 @@ a { color: var(--accent); }
   border: 1px solid var(--line);
 }
 .media-row__thumb {
+  position: relative;
   width: 48px;
   height: 48px;
   flex: 0 0 48px;
