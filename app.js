@@ -1307,7 +1307,9 @@
     spark: '<path d="M12 3l1.8 6.2L20 11l-6.2 1.8L12 19l-1.8-6.2L4 11l6.2-1.8z"/>',
     flag: '<path d="M5 21V4M5 5h12l-2.5 4L17 13H5"/>',
     chat: '<path d="M4 5h16v11H10l-5 4v-4H4z"/><path d="M8 9h8M8 12h5"/>',
-    flame: '<path d="M12 3c1 3.5 5 5.5 5 10a5 5 0 0 1-10 0c0-2 1-3.5 2.5-5 .3 1.5 1 2.5 2 3C11.2 8.5 11.5 5.5 12 3z"/>'
+    flame: '<path d="M12 3c1 3.5 5 5.5 5 10a5 5 0 0 1-10 0c0-2 1-3.5 2.5-5 .3 1.5 1 2.5 2 3C11.2 8.5 11.5 5.5 12 3z"/>',
+    volumeOff: '<path d="M4 9.5v5h3.8l4.7 3.6V5.9L7.8 9.5H4z"/><path d="M15.5 9.5l5 5M20.5 9.5l-5 5"/>',
+    volumeOn: '<path d="M4 9.5v5h3.8l4.7 3.6V5.9L7.8 9.5H4z"/><path d="M15.5 9.2a4.4 4.4 0 0 1 0 5.6M18 6.6a8 8 0 0 1 0 10.8"/>'
   };
 
   /** Возвращает inline-SVG иконку. Декоративная: подпись даёт кнопка/текст. */
@@ -1936,7 +1938,7 @@
     const donePoints = points > 0 ? '+' + points : '0';
     const failPoints = points > 0 ? '−' + points : '0';
     const chosenType = session.currentChosenType === 'action' ? 'action' : 'truth';
-    const mediaHTML = mediaThumbsHTML(card.media || [], 'Медиа карточки');
+    const mediaHTML = gameInlineMediaHTML(card.media || []);
     const timerHTML = (card.timer != null && Number(card.timer) > 0)
       ? '<div class="game-card__timer"><div class="timer" id="card-timer"><div><div class="timer__value">' + Number(card.timer) + '</div><div class="timer__label">секунд</div></div></div></div>'
       : '';
@@ -1965,7 +1967,7 @@
         '</div>' +
       '</div>';
 
-    hydrateMediaThumbs($('screen-game'));
+    hydrateGameMedia($('screen-game'));
     if (card.timer != null && Number(card.timer) > 0) startCardTimer(Number(card.timer));
   }
 
@@ -2861,6 +2863,88 @@
     }
   }
 
+  /** Является ли запись GIF (анимированное, без звука). */
+  function isGifMedia(m) {
+    if (!m || m.kind !== 'image') return false;
+    const mime = String(m.mimeType || m.mime_type || '').toLowerCase();
+    if (mime.indexOf('gif') !== -1) return true;
+    const uri = String(m.uri || '').toLowerCase().split(/[?#]/)[0];
+    return uri.slice(-4) === '.gif';
+  }
+
+  /**
+   * Инлайн-медиа карточки в игре: видео и GIF воспроизводятся прямо
+   * в карточке, без полноэкранного просмотрщика. Видео — с нативными
+   * контролами, зациклено и по умолчанию без звука.
+   */
+  function gameInlineMediaHTML(media) {
+    const items = (media || []).filter(function (m) { return m && m.uri; });
+    if (!items.length) return '';
+    const figures = items.map(function (m, index) {
+      const source = m.source === 'link' ? 'link' : 'local';
+      const dataAttr = ' data-uri="' + utils.esc(m.uri) + '" data-source="' + source + '"';
+      if (m.kind === 'video') {
+        return '<figure class="game-media game-media--video">' +
+          '<video class="game-media__video"' + dataAttr + ' controls autoplay muted loop playsinline preload="metadata" aria-label="Видео карточки"></video>' +
+          '<button type="button" class="icon-btn game-media__vol" data-action="toggle-media-volume" aria-label="Включить звук" title="Звук: выключен">' + icon('volumeOff') + '</button>' +
+          '</figure>';
+      }
+      const badge = isGifMedia(m) ? '<span class="game-media__tag">gif</span>' : '';
+      return '<figure class="game-media game-media--img">' +
+        '<img class="game-media__img"' + dataAttr + ' alt="' + utils.esc(m.name || 'Медиа') + '" loading="lazy">' +
+        badge +
+        '</figure>';
+    }).join('');
+    return '<div class="game-media-grid">' + figures + '</div>';
+  }
+
+  /** Загружает источники инлайн-медиа в карточке игры. */
+  function hydrateGameMedia(root) {
+    if (!root) return;
+    Array.prototype.forEach.call(root.querySelectorAll('.game-media__video[data-uri], .game-media__img[data-uri]'), function (el) {
+      if (el.dataset.hydrated === '1') return;
+      el.dataset.hydrated = '1';
+      loadInlineGameMedia(el);
+    });
+  }
+
+  /** Подставляет src в один инлайн-элемент медиа. */
+  async function loadInlineGameMedia(el) {
+    const uri = el.dataset.uri;
+    let src = null;
+    if (el.dataset.source === 'link') {
+      src = utils.safeHttpUrl(uri);
+    } else {
+      try { src = await mediaObjectURL(uri); } catch (e) { src = null; }
+    }
+    if (!src) { failInlineGameMedia(el, el.tagName === 'VIDEO' ? 'нет видео' : 'нет файла'); return; }
+    el.onerror = function () { failInlineGameMedia(el, el.tagName === 'VIDEO' ? 'не удалось загрузить видео' : 'не удалось загрузить файл'); };
+    el.src = src;
+  }
+
+  /** Плейсхолдер для инлайн-медиа, которое не удалось загрузить. */
+  function failInlineGameMedia(el, text) {
+    const figure = el.closest('.game-media');
+    if (!figure) return;
+    const vol = figure.querySelector('.game-media__vol');
+    if (vol) vol.remove();
+    el.remove();
+    figure.innerHTML = '<figcaption class="game-media__fail">' + utils.esc(text) + '</figcaption>';
+  }
+
+  /** Переключает звук у инлайн-видео в карточке игры. По умолчанию выключен. */
+  function toggleGameMediaVolume(btn) {
+    const figure = btn.closest('.game-media');
+    const video = figure ? figure.querySelector('video') : null;
+    if (!video) return;
+    video.muted = !video.muted;
+    if (!video.muted) video.volume = 1;
+    btn.innerHTML = icon(video.muted ? 'volumeOff' : 'volumeOn');
+    btn.setAttribute('aria-label', video.muted ? 'Включить звук' : 'Выключить звук');
+    btn.title = video.muted ? 'Звук: выключен' : 'Звук: включён';
+    btn.classList.toggle('game-media__vol--on', !video.muted);
+  }
+
   /** Открывает полноэкранный просмотрщик. */
   function openMediaViewer(items, index, title) {
     const list = (items || []).filter(function (m) { return m && m.uri; });
@@ -3548,6 +3632,9 @@
           break;
         case 'media-external':
           openExternalMedia();
+          break;
+        case 'toggle-media-volume':
+          toggleGameMediaVolume(el);
           break;
         default:
           break;

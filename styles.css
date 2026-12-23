@@ -883,6 +883,76 @@ a { color: var(--accent); }
 
 .game-resolve { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 16px; }
 
+/* ---------- Inline media in game card ---------- */
+.game-media-grid { display: grid; gap: 10px; grid-template-columns: 1fr; margin-top: 14px; }
+.game-media { margin: 0; position: relative; }
+.game-media__video {
+  width: 100%;
+  max-height: 320px;
+  display: block;
+  border-radius: 4px;
+  border: 1px solid var(--line-strong);
+  background: #000;
+}
+.game-media__img {
+  width: 100%;
+  max-height: 320px;
+  display: block;
+  object-fit: cover;
+  border-radius: 4px;
+  border: 1px solid var(--line-strong);
+  background: var(--bg-soft);
+}
+.game-media__vol {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  z-index: 2;
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  border: 1px solid var(--line-strong);
+  background: rgba(10, 8, 6, 0.78);
+  color: var(--text);
+  cursor: pointer;
+  box-shadow: 2px 2px 0 rgba(0, 0, 0, 0.35);
+}
+.game-media__vol .icon { width: 17px; height: 17px; }
+.game-media__vol::after { content: ''; position: absolute; inset: -6px; border-radius: 50%; }
+.game-media__vol--on { color: var(--accent); border-color: var(--accent); }
+.game-media__tag {
+  position: absolute;
+  left: 8px;
+  bottom: 8px;
+  z-index: 2;
+  font-family: var(--font-mono);
+  font-size: 0.56rem;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  padding: 2px 6px;
+  border-radius: 3px;
+  background: rgba(10, 8, 6, 0.78);
+  border: 1px solid var(--line-strong);
+  color: var(--accent);
+}
+.game-media__fail {
+  min-height: 64px;
+  display: grid;
+  place-items: center;
+  border: 1px dashed var(--line-strong);
+  border-radius: 4px;
+  background: var(--bg-soft);
+  color: var(--muted);
+  font-size: 0.75rem;
+  padding: 8px;
+}
+@media (min-width: 700px) {
+  .game-media-grid { max-width: 560px; }
+  .game-media__video, .game-media__img { max-height: 420px; }
+}
+
 /* ---------- Media ---------- */
 .media-grid { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 14px; }
 .media-thumb {

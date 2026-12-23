@@ -893,6 +893,76 @@ a { color: var(--accent); }
 
 .game-resolve { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 16px; }
 
+/* ---------- Inline media in game card ---------- */
+.game-media-grid { display: grid; gap: 10px; grid-template-columns: 1fr; margin-top: 14px; }
+.game-media { margin: 0; position: relative; }
+.game-media__video {
+  width: 100%;
+  max-height: 320px;
+  display: block;
+  border-radius: 4px;
+  border: 1px solid var(--line-strong);
+  background: #000;
+}
+.game-media__img {
+  width: 100%;
+  max-height: 320px;
+  display: block;
+  object-fit: cover;
+  border-radius: 4px;
+  border: 1px solid var(--line-strong);
+  background: var(--bg-soft);
+}
+.game-media__vol {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  z-index: 2;
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  border: 1px solid var(--line-strong);
+  background: rgba(10, 8, 6, 0.78);
+  color: var(--text);
+  cursor: pointer;
+  box-shadow: 2px 2px 0 rgba(0, 0, 0, 0.35);
+}
+.game-media__vol .icon { width: 17px; height: 17px; }
+.game-media__vol::after { content: ''; position: absolute; inset: -6px; border-radius: 50%; }
+.game-media__vol--on { color: var(--accent); border-color: var(--accent); }
+.game-media__tag {
+  position: absolute;
+  left: 8px;
+  bottom: 8px;
+  z-index: 2;
+  font-family: var(--font-mono);
+  font-size: 0.56rem;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  padding: 2px 6px;
+  border-radius: 3px;
+  background: rgba(10, 8, 6, 0.78);
+  border: 1px solid var(--line-strong);
+  color: var(--accent);
+}
+.game-media__fail {
+  min-height: 64px;
+  display: grid;
+  place-items: center;
+  border: 1px dashed var(--line-strong);
+  border-radius: 4px;
+  background: var(--bg-soft);
+  color: var(--muted);
+  font-size: 0.75rem;
+  padding: 8px;
+}
+@media (min-width: 700px) {
+  .game-media-grid { max-width: 560px; }
+  .game-media__video, .game-media__img { max-height: 420px; }
+}
+
 /* ---------- Media ---------- */
 .media-grid { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 14px; }
 .media-thumb {
@@ -2942,7 +3012,9 @@ body.viewer-open .toast-root { bottom: calc(88px + env(safe-area-inset-bottom));
     spark: '<path d="M12 3l1.8 6.2L20 11l-6.2 1.8L12 19l-1.8-6.2L4 11l6.2-1.8z"/>',
     flag: '<path d="M5 21V4M5 5h12l-2.5 4L17 13H5"/>',
     chat: '<path d="M4 5h16v11H10l-5 4v-4H4z"/><path d="M8 9h8M8 12h5"/>',
-    flame: '<path d="M12 3c1 3.5 5 5.5 5 10a5 5 0 0 1-10 0c0-2 1-3.5 2.5-5 .3 1.5 1 2.5 2 3C11.2 8.5 11.5 5.5 12 3z"/>'
+    flame: '<path d="M12 3c1 3.5 5 5.5 5 10a5 5 0 0 1-10 0c0-2 1-3.5 2.5-5 .3 1.5 1 2.5 2 3C11.2 8.5 11.5 5.5 12 3z"/>',
+    volumeOff: '<path d="M4 9.5v5h3.8l4.7 3.6V5.9L7.8 9.5H4z"/><path d="M15.5 9.5l5 5M20.5 9.5l-5 5"/>',
+    volumeOn: '<path d="M4 9.5v5h3.8l4.7 3.6V5.9L7.8 9.5H4z"/><path d="M15.5 9.2a4.4 4.4 0 0 1 0 5.6M18 6.6a8 8 0 0 1 0 10.8"/>'
   };
 
   /** Возвращает inline-SVG иконку. Декоративная: подпись даёт кнопка/текст. */
@@ -3571,7 +3643,7 @@ body.viewer-open .toast-root { bottom: calc(88px + env(safe-area-inset-bottom));
     const donePoints = points > 0 ? '+' + points : '0';
     const failPoints = points > 0 ? '−' + points : '0';
     const chosenType = session.currentChosenType === 'action' ? 'action' : 'truth';
-    const mediaHTML = mediaThumbsHTML(card.media || [], 'Медиа карточки');
+    const mediaHTML = gameInlineMediaHTML(card.media || []);
     const timerHTML = (card.timer != null && Number(card.timer) > 0)
       ? '<div class="game-card__timer"><div class="timer" id="card-timer"><div><div class="timer__value">' + Number(card.timer) + '</div><div class="timer__label">секунд</div></div></div></div>'
       : '';
@@ -3600,7 +3672,7 @@ body.viewer-open .toast-root { bottom: calc(88px + env(safe-area-inset-bottom));
         '</div>' +
       '</div>';
 
-    hydrateMediaThumbs($('screen-game'));
+    hydrateGameMedia($('screen-game'));
     if (card.timer != null && Number(card.timer) > 0) startCardTimer(Number(card.timer));
   }
 
@@ -4496,6 +4568,88 @@ body.viewer-open .toast-root { bottom: calc(88px + env(safe-area-inset-bottom));
     }
   }
 
+  /** Является ли запись GIF (анимированное, без звука). */
+  function isGifMedia(m) {
+    if (!m || m.kind !== 'image') return false;
+    const mime = String(m.mimeType || m.mime_type || '').toLowerCase();
+    if (mime.indexOf('gif') !== -1) return true;
+    const uri = String(m.uri || '').toLowerCase().split(/[?#]/)[0];
+    return uri.slice(-4) === '.gif';
+  }
+
+  /**
+   * Инлайн-медиа карточки в игре: видео и GIF воспроизводятся прямо
+   * в карточке, без полноэкранного просмотрщика. Видео — с нативными
+   * контролами, зациклено и по умолчанию без звука.
+   */
+  function gameInlineMediaHTML(media) {
+    const items = (media || []).filter(function (m) { return m && m.uri; });
+    if (!items.length) return '';
+    const figures = items.map(function (m, index) {
+      const source = m.source === 'link' ? 'link' : 'local';
+      const dataAttr = ' data-uri="' + utils.esc(m.uri) + '" data-source="' + source + '"';
+      if (m.kind === 'video') {
+        return '<figure class="game-media game-media--video">' +
+          '<video class="game-media__video"' + dataAttr + ' controls autoplay muted loop playsinline preload="metadata" aria-label="Видео карточки"></video>' +
+          '<button type="button" class="icon-btn game-media__vol" data-action="toggle-media-volume" aria-label="Включить звук" title="Звук: выключен">' + icon('volumeOff') + '</button>' +
+          '</figure>';
+      }
+      const badge = isGifMedia(m) ? '<span class="game-media__tag">gif</span>' : '';
+      return '<figure class="game-media game-media--img">' +
+        '<img class="game-media__img"' + dataAttr + ' alt="' + utils.esc(m.name || 'Медиа') + '" loading="lazy">' +
+        badge +
+        '</figure>';
+    }).join('');
+    return '<div class="game-media-grid">' + figures + '</div>';
+  }
+
+  /** Загружает источники инлайн-медиа в карточке игры. */
+  function hydrateGameMedia(root) {
+    if (!root) return;
+    Array.prototype.forEach.call(root.querySelectorAll('.game-media__video[data-uri], .game-media__img[data-uri]'), function (el) {
+      if (el.dataset.hydrated === '1') return;
+      el.dataset.hydrated = '1';
+      loadInlineGameMedia(el);
+    });
+  }
+
+  /** Подставляет src в один инлайн-элемент медиа. */
+  async function loadInlineGameMedia(el) {
+    const uri = el.dataset.uri;
+    let src = null;
+    if (el.dataset.source === 'link') {
+      src = utils.safeHttpUrl(uri);
+    } else {
+      try { src = await mediaObjectURL(uri); } catch (e) { src = null; }
+    }
+    if (!src) { failInlineGameMedia(el, el.tagName === 'VIDEO' ? 'нет видео' : 'нет файла'); return; }
+    el.onerror = function () { failInlineGameMedia(el, el.tagName === 'VIDEO' ? 'не удалось загрузить видео' : 'не удалось загрузить файл'); };
+    el.src = src;
+  }
+
+  /** Плейсхолдер для инлайн-медиа, которое не удалось загрузить. */
+  function failInlineGameMedia(el, text) {
+    const figure = el.closest('.game-media');
+    if (!figure) return;
+    const vol = figure.querySelector('.game-media__vol');
+    if (vol) vol.remove();
+    el.remove();
+    figure.innerHTML = '<figcaption class="game-media__fail">' + utils.esc(text) + '</figcaption>';
+  }
+
+  /** Переключает звук у инлайн-видео в карточке игры. По умолчанию выключен. */
+  function toggleGameMediaVolume(btn) {
+    const figure = btn.closest('.game-media');
+    const video = figure ? figure.querySelector('video') : null;
+    if (!video) return;
+    video.muted = !video.muted;
+    if (!video.muted) video.volume = 1;
+    btn.innerHTML = icon(video.muted ? 'volumeOff' : 'volumeOn');
+    btn.setAttribute('aria-label', video.muted ? 'Включить звук' : 'Выключить звук');
+    btn.title = video.muted ? 'Звук: выключен' : 'Звук: включён';
+    btn.classList.toggle('game-media__vol--on', !video.muted);
+  }
+
   /** Открывает полноэкранный просмотрщик. */
   function openMediaViewer(items, index, title) {
     const list = (items || []).filter(function (m) { return m && m.uri; });
@@ -5183,6 +5337,9 @@ body.viewer-open .toast-root { bottom: calc(88px + env(safe-area-inset-bottom));
           break;
         case 'media-external':
           openExternalMedia();
+          break;
+        case 'toggle-media-volume':
+          toggleGameMediaVolume(el);
           break;
         default:
           break;
