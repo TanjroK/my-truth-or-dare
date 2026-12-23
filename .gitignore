@@ -1,0 +1,4 @@
+# service files
+*.log
+.DS_Store
+Thumbs.db
