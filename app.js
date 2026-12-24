@@ -139,6 +139,8 @@
   // Состояние и localStorage
   // ------------------------------------------------------------
   let state = null;
+  /** Флаг полного сброса: пока он поднят, state не сохраняется (иначе pagehide вернёт данные). */
+  let resetting = false;
 
   /** Возвращает пустую структуру приложения. */
   function defaultState() {
@@ -354,6 +356,7 @@
 
   /** Сохраняет состояние в localStorage. */
   function saveState() {
+    if (resetting) return false;
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
       return true;
@@ -419,7 +422,15 @@
         const db = req.result;
         if (!db.objectStoreNames.contains(MEDIA_STORE_NAME)) db.createObjectStore(MEDIA_STORE_NAME);
       };
-      req.onsuccess = function () { resolve(req.result); };
+      req.onsuccess = function () {
+        const db = req.result;
+        // Если другая вкладка удаляет базу (полный сброс), освобождаем соединение.
+        db.onversionchange = function () {
+          try { db.close(); } catch (e) { /* ignore */ }
+          dbPromise = null;
+        };
+        resolve(db);
+      };
       req.onerror = function () { reject(req.error || new Error('Ошибка IndexedDB')); };
       req.onblocked = function () { reject(new Error('IndexedDB заблокирован')); };
     });
@@ -479,16 +490,35 @@
   /** Полностью удаляет базу медиа. */
   function idbDeleteDatabase() {
     return new Promise(function (resolve) {
+      let done = false;
+      let timer = null;
+      const finish = function (value) {
+        if (done) return;
+        done = true;
+        if (timer) clearTimeout(timer);
+        resolve(value);
+      };
+      const runDelete = function () {
+        let req = null;
+        try { req = indexedDB.deleteDatabase(MEDIA_DB_NAME); } catch (e) { finish(false); return; }
+        // Если базу держит другая вкладка, ждём её закрытия (onversionchange),
+        // но не дольше 4 секунд — сброс не должен зависать.
+        timer = setTimeout(function () { finish(false); }, 4000);
+        req.onsuccess = function () { finish(true); };
+        req.onerror = function () { finish(false); };
+        req.onblocked = function () { /* ждём onsuccess */ };
+      };
       try {
-        if (dbPromise) {
-          dbPromise.then(function (db) { try { db.close(); } catch (e) { /* ignore */ } }).catch(function () {});
-          dbPromise = null;
+        const prev = dbPromise;
+        dbPromise = null;
+        if (prev) {
+          prev.then(function (db) { try { db.close(); } catch (e) { /* ignore */ } })
+            .catch(function () {})
+            .then(runDelete, runDelete);
+        } else {
+          runDelete();
         }
-        const req = indexedDB.deleteDatabase(MEDIA_DB_NAME);
-        req.onsuccess = function () { resolve(true); };
-        req.onerror = function () { resolve(false); };
-        req.onblocked = function () { resolve(false); };
-      } catch (e) { resolve(false); }
+      } catch (e) { finish(false); }
     });
   }
 
@@ -3385,6 +3415,9 @@
   async function resetAllFlow() {
     const ok = await confirmDialog('Сбросить все данные?', 'Будут удалены все категории, карточки, компании, настройки, активная игра и медиафайлы. Это действие необратимо.', 'Сбросить всё', true);
     if (!ok) return;
+    // Пока идёт сброс, state не должен сохраняться: иначе pagehide при reload
+    // запишет старые данные обратно в localStorage.
+    resetting = true;
     try {
       localStorage.removeItem(STORAGE_KEY);
       await idbDeleteDatabase();
@@ -3731,7 +3764,7 @@
     });
 
     window.addEventListener('pagehide', function () {
-      if (state) saveState();
+      if (state && !resetting) saveState();
     });
   }
 
