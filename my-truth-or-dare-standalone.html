@@ -5471,6 +5471,26 @@ body.viewer-open .toast-root { bottom: calc(88px + env(safe-area-inset-bottom));
     window.addEventListener('pagehide', function () {
       if (state && !resetting) saveState();
     });
+
+    // Синхронизация между вкладками: у каждой вкладки своя копия state в памяти.
+    // Если в другой вкладке данные изменились (включили/выключили категорию,
+    // импорт, сброс), подхватываем новое состояние — иначе экспорт возьмёт
+    // устаревшую копию, а pagehide затрёт чужие правки.
+    window.addEventListener('storage', function (event) {
+      // localStorage.clear() или сброс данных в другой вкладке — перезагружаемся.
+      if (event.key === null || (event.key === STORAGE_KEY && event.newValue === null)) {
+        if (!resetting) location.reload();
+        return;
+      }
+      if (event.key !== STORAGE_KEY || resetting) return;
+      let parsed = null;
+      try { parsed = JSON.parse(event.newValue); } catch (e) { return; }
+      if (!parsed || typeof parsed !== 'object') return;
+      state = migrateState(parsed);
+      ensureStock(state);
+      // Редактор не перерисовываем, чтобы не сбить ввод черновика.
+      if (currentScreen !== 'editor') renderScreen(currentScreen);
+    });
   }
 
   /** Инициализация приложения. */
